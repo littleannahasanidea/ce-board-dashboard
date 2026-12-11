@@ -4,7 +4,7 @@
    cache in the background whenever a connection is available.
    Bump CACHE_NAME whenever you deploy a new version so old caches
    get cleaned up automatically on next launch. */
-const CACHE_NAME = 'ce-dashboard-v1';
+const CACHE_NAME = 'ce-dashboard-v4';
 const ASSETS = [
   './',
   './index.html',

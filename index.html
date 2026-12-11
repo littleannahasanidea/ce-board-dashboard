@@ -542,7 +542,7 @@
   <h1>CE BOARD EXAM DASHBOARD</h1>
   <div style="display:flex;align-items:center;gap:14px;">
     <span class="date" id="todayDate"></span>
-    <button class="avatar-btn" title="Storage info" id="storageInfoBtn">⚙</button>
+    <button class="avatar-btn" title="Profile">⚙</button>
   </div>
 </header>
 
@@ -716,173 +716,29 @@ const $ = s => document.querySelector(s);
 const $$ = s => document.querySelectorAll(s);
 const store = {
   get(k, d){ try{ const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; }catch(e){ return d; } },
-  set(k, v){
-    try{
-      localStorage.setItem(k, JSON.stringify(v));
-      return true;
-    }catch(e){
-      console.error('Storage write failed for key:', k, e);
-      alert("Your device's storage is full, so this couldn't be saved. Try deleting some old photos or exam figures (Personal Log or Quiz Bank) to free up space, then try again.");
-      return false;
-    }
-  }
+  set(k, v){ localStorage.setItem(k, JSON.stringify(v)); }
 };
-
-/* Resize + re-encode an image data URL so it takes far less storage space.
-   maxDim caps the longer side in pixels; quality is JPEG compression (0-1). */
-function compressImageDataUrl(dataUrl, maxDim, quality){
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      let { width, height } = img;
-      if(width > height && width > maxDim){ height = Math.round(height * (maxDim/width)); width = maxDim; }
-      else if(height > maxDim){ width = Math.round(width * (maxDim/height)); height = maxDim; }
-      const canvas = document.createElement('canvas');
-      canvas.width = width; canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(img, 0, 0, width, height);
-      resolve(canvas.toDataURL('image/jpeg', quality));
-    };
-    img.onerror = () => resolve(dataUrl); // fall back to original if it fails to load
-    img.src = dataUrl;
-  });
-}
-
-/* ---------- Image storage (IndexedDB) ----------
-   localStorage has a hard ~5-10MB cap shared by the whole app, which photos
-   blow through fast. Actual image bytes live in IndexedDB instead (much
-   higher quota); localStorage/the rest of the app only ever holds a short
-   id string pointing at an image. imgCache mirrors IndexedDB in memory so
-   everything that renders an <img> can stay synchronous like before. */
-let imgCache = {};
-let imgDBPromise = null;
-function getImgDB(){
-  if(!imgDBPromise){
-    imgDBPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open('ceDashboardImages', 1);
-      req.onupgradeneeded = () => { req.result.createObjectStore('images', {keyPath:'id'}); };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-  }
-  return imgDBPromise;
-}
-async function loadImageCache(){
-  try{
-    const db = await getImgDB();
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction('images', 'readonly');
-      const req = tx.objectStore('images').getAll();
-      req.onsuccess = () => { (req.result||[]).forEach(rec => { imgCache[rec.id] = rec.data; }); resolve(); };
-      req.onerror = () => reject(req.error);
-    });
-  }catch(e){ console.warn('Image cache load failed:', e); }
-}
-function newImgId(){ return 'img_' + Date.now() + '_' + Math.random().toString(36).slice(2,8); }
-function imgSrc(id){ return id ? (imgCache[id] || '') : ''; }
-function saveImage(id, dataUrl){
-  imgCache[id] = dataUrl; // instant for the UI
-  getImgDB().then(db => { db.transaction('images','readwrite').objectStore('images').put({id, data:dataUrl}); })
-    .catch(e => { console.error('Failed to persist image:', e); alert("Couldn't save that image to storage. Your device may be low on space."); });
-}
-function deleteImage(id){
-  if(!id) return;
-  delete imgCache[id];
-  getImgDB().then(db => { db.transaction('images','readwrite').objectStore('images').delete(id); }).catch(()=>{});
-}
-
-/* ---------- One-time cleanup of old data ----------
-   Before this update, images were saved directly as giant base64 text
-   inside localStorage, which fills up fast. This finds any of that old
-   data still sitting around, moves the actual image bytes into
-   IndexedDB, and replaces them with a small id — freeing up the
-   localStorage space that old data was hogging. Runs automatically,
-   safe to run every time (does nothing once everything's migrated). */
-function isDataUrl(s){ return typeof s === 'string' && s.slice(0,5) === 'data:'; }
-function migrateOldImageData(){
-  try{
-    const raw = localStorage.getItem('profilePhoto');
-    if(raw){
-      try{
-        const val = JSON.parse(raw);
-        if(isDataUrl(val)){ const id = newImgId(); saveImage(id, val); store.set('profilePhotoId', id); }
-      }catch(e){}
-      localStorage.removeItem('profilePhoto');
-    }
-  }catch(e){}
-
-  ['quizBank_q','highYield_q'].forEach(key => {
-    const qs = store.get(key, null);
-    if(Array.isArray(qs)){
-      let touched = false;
-      qs.forEach(q => { if(isDataUrl(q.figure)){ const id = newImgId(); saveImage(id, q.figure); q.figure = id; touched = true; } });
-      if(touched) store.set(key, qs);
-    }
-  });
-  ['quizBank_a','highYield_a'].forEach(key => {
-    const attempts = store.get(key, null);
-    if(Array.isArray(attempts)){
-      let touched = false;
-      attempts.forEach(a => (a.questions||[]).forEach(q => {
-        if(isDataUrl(q.figure)){ const id = newImgId(); saveImage(id, q.figure); q.figure = id; touched = true; }
-      }));
-      if(touched) store.set(key, attempts);
-    }
-  });
-
-  const entries = store.get('logEntries', null);
-  if(Array.isArray(entries)){
-    let touched = false;
-    entries.forEach(e => { if(isDataUrl(e.photo)){ const id = newImgId(); saveImage(id, e.photo); e.photo = id; touched = true; } });
-    if(touched) store.set('logEntries', entries);
-  }
-}
-migrateOldImageData();
-
-/* Tap the gear icon to see actual storage usage/limit for this device+browser */
-$('#storageInfoBtn').onclick = async () => {
-  if(navigator.storage && navigator.storage.estimate){
-    const est = await navigator.storage.estimate();
-    const usedMB = (est.usage/1024/1024).toFixed(1);
-    const quotaMB = (est.quota/1024/1024).toFixed(0);
-    const pct = est.quota ? Math.round((est.usage/est.quota)*100) : 0;
-    alert(`Storage used: ${usedMB} MB of about ${quotaMB} MB available (${pct}%).\n\nThis is specific to this device and browser.`);
-  } else {
-    alert("This browser doesn't support checking storage usage directly.");
-  }
-};
-
-const todayISO = new Date().toISOString().slice(0,10);
+const todayISO = new Date().toLocaleDateString('en-CA');
 $('#todayDate').textContent = new Date().toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'});
 
 /* ---------- Profile photo ---------- */
-function renderProfilePhoto(){
-  const pid = store.get('profilePhotoId', null);
-  const src = pid ? imgSrc(pid) : '';
-  $('#profilePhoto').innerHTML = src
-    ? `<img src="${src}"><div class="photo-plus" id="photoPlusBtn">+</div><input type="file" id="photoInput" accept="image/*" style="display:none">`
-    : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 4-6 8-6s8 2 8 6"/></svg><div class="photo-plus" id="photoPlusBtn">+</div><input type="file" id="photoInput" accept="image/*" style="display:none">`;
-  wirePhotoUpload();
-}
+const profilePhoto = store.get('profilePhoto', null);
+if(profilePhoto){ $('#profilePhoto').innerHTML = `<img src="${profilePhoto}"><div class="photo-plus" id="photoPlusBtn">+</div><input type="file" id="photoInput" accept="image/*" style="display:none">`; }
 function wirePhotoUpload(){
   $('#photoPlusBtn').onclick = () => $('#photoInput').click();
   $('#photoInput').onchange = e => {
     const file = e.target.files[0];
     if(!file) return;
     const reader = new FileReader();
-    reader.onload = async ev => {
-      const compressed = await compressImageDataUrl(ev.target.result, 400, 0.8);
-      const oldId = store.get('profilePhotoId', null);
-      const id = newImgId();
-      saveImage(id, compressed);
-      store.set('profilePhotoId', id);
-      if(oldId) deleteImage(oldId);
-      renderProfilePhoto();
+    reader.onload = ev => {
+      store.set('profilePhoto', ev.target.result);
+      $('#profilePhoto').innerHTML = `<img src="${ev.target.result}"><div class="photo-plus" id="photoPlusBtn">+</div><input type="file" id="photoInput" accept="image/*" style="display:none">`;
+      wirePhotoUpload();
     };
     reader.readAsDataURL(file);
   };
 }
-renderProfilePhoto();
+wirePhotoUpload();
 
 /* ---------- Name / subtitle ---------- */
 $('#profName').value = store.get('profName', 'Engr. Johann Fel L. Rigor');
@@ -945,7 +801,7 @@ function renderTasks(){
         <div class="task-sub">${t.sub}</div>
       </div>
       <div class="dot"></div>
-      <button class="row-del">✕</button>
+      <button class="btn-ghost" data-focus aria-label="Focus on this">▶</button><button class="row-del">✕</button>
     </div>`).join('') || `<p style="color:var(--ink-dim);font-size:0.85rem;">No tasks yet — add your first one.</p>`;
   $$('#taskList .chk').forEach(el => el.onchange = e => {
     const id = +e.target.closest('.task-row').dataset.id;
@@ -1065,7 +921,7 @@ const dayMs = 86400000;
 function isoDaysAgo(n){
   const d = new Date();
   d.setDate(d.getDate() - n);
-  return d.toISOString().slice(0,10);
+  return d.toLocaleDateString('en-CA');
 }
 let streakDates = new Set(store.get('streakDates', [isoDaysAgo(2), isoDaysAgo(1), isoDaysAgo(0)]));
 
@@ -1074,7 +930,7 @@ function currentStreak(){
   let count = 0;
   let cursor = new Date();
   if(!streakDates.has(todayISO)) cursor.setDate(cursor.getDate()-1);
-  while(streakDates.has(cursor.toISOString().slice(0,10))){
+  while(streakDates.has(cursor.toLocaleDateString('en-CA'))){
     count++;
     cursor.setDate(cursor.getDate()-1);
   }
@@ -1099,7 +955,7 @@ function renderStreak(){
     days.push(d);
   }
   $('#flameRow').innerHTML = days.map(d => {
-    const iso = d.toISOString().slice(0,10);
+    const iso = d.toLocaleDateString('en-CA');
     const lbl = d.toLocaleDateString('en-US',{weekday:'short'}).toUpperCase();
     const active = streakDates.has(iso);
     const isToday = iso === todayISO;
@@ -1217,7 +1073,7 @@ function renderSchedTasks(){
         <div class="task-title ${t.done?'done':''}">${t.title}</div>
       </div>
       <span class="tag-pill ${t.tag==='Study'?'tag-study':'tag-break'}">${t.tag}</span>
-      <button class="row-del">✕</button>
+      ${t.tag==='Break'?'':'<button class="btn-ghost" data-focus aria-label="Focus on this">▶</button>'}<button class="row-del">✕</button>
     </div>`).join('') || `<p style="color:var(--ink-dim);font-size:0.85rem;">Nothing scheduled today — add a roadmap item below to auto-fill this, or add one manually.</p>`;
   const total = tasks.length;
   const doneCt = tasks.filter(t=>t.done).length;
@@ -1257,7 +1113,7 @@ $('#addSchedTaskBtn').onclick = () => {
 /* Month roadmap grid */
 let roadCursor = new Date();
 let roadmapItems = store.get('roadmapItems', [
-  {id:1, start: (()=>{const d=new Date();d.setDate(d.getDate()-2);return d.toISOString().slice(0,10);})(), days:2, label:'Module 1', status:'done'},
+  {id:1, start: (()=>{const d=new Date();d.setDate(d.getDate()-2);return d.toLocaleDateString('en-CA');})(), days:2, label:'Module 1', status:'done'},
   {id:2, start: todayISO, days:2, label:'Module 2', status:'current'},
 ]);
 
@@ -1267,7 +1123,7 @@ function startOfWeekMon(d){
   nd.setDate(nd.getDate()-dow);
   return nd;
 }
-function isoOf(d){ return d.toISOString().slice(0,10); }
+function isoOf(d){ return d.toLocaleDateString('en-CA'); }
 
 function renderRoadmap(){
   const y = roadCursor.getFullYear(), m = roadCursor.getMonth();
@@ -1617,7 +1473,7 @@ function activeHTML(bank){
         ${aq.timeLimitSec ? ringSVG('pomRing_'+bank.key, aq.remainingSec, aq.timeLimitSec) : ''}
       </div>
       <div class="quiz-question">${escapeHtml(q.text)}</div>
-      ${q.figure ? `<img src="${imgSrc(q.figure)}" style="max-width:100%;border-radius:12px;margin:4px 0 14px;display:block;border:1px solid var(--line);">` : ''}
+      ${q.figure ? `<img src="${q.figure}" style="max-width:100%;border-radius:12px;margin:4px 0 14px;display:block;border:1px solid var(--line);">` : ''}
       ${q.choices.map((c,i)=>`<button class="choice-btn ${selected===i?'selected':''}" onclick="selectChoice('${bank.key}',${i})">${escapeHtml(c)}</button>`).join('')}
       <div class="quiz-nav-row">
         <button class="btn-ghost" onclick="prevQuestion('${bank.key}')" ${aq.index===0?'disabled':''}>Back</button>
@@ -1681,7 +1537,7 @@ function bankReviewingHTML(bank){
       const sel = a.answers[q.id];
       return `<div class="review-q-block">
         <div class="qtxt">${i+1}. ${escapeHtml(q.text)}</div>
-        ${q.figure ? `<img src="${imgSrc(q.figure)}" style="max-width:100%;border-radius:10px;margin:6px 0 10px;display:block;border:1px solid var(--line);">` : ''}
+        ${q.figure ? `<img src="${q.figure}" style="max-width:100%;border-radius:10px;margin:6px 0 10px;display:block;border:1px solid var(--line);">` : ''}
         ${q.choices.map((c,ci) => {
           let cls = '';
           if(ci===q.correct) cls='correct';
@@ -1730,8 +1586,6 @@ function editQuestion(bankKey, qid){
 }
 function deleteQuestion(bankKey, qid){
   const bank = bankOf(bankKey);
-  const q = bank.getQuestions().find(q => q.id===qid);
-  if(q && q.figure) deleteImage(q.figure);
   bank.setQuestions(bank.getQuestions().filter(q => q.id!==qid));
   renderReviewSection(bankKey);
 }
@@ -1759,24 +1613,17 @@ function openQuestionModal(bankKey, existing){
     </div>`;
   function renderFigPreview(){
     $('#qf_figWrap').innerHTML = `
-      ${qf_figureData ? `<img src="${imgSrc(qf_figureData)}" style="max-width:100%;border-radius:10px;margin-bottom:8px;display:block;border:1px solid var(--line);">` : ''}
+      ${qf_figureData ? `<img src="${qf_figureData}" style="max-width:100%;border-radius:10px;margin-bottom:8px;display:block;border:1px solid var(--line);">` : ''}
       <input type="file" accept="image/*" id="qf_figInput" style="font-size:0.8rem;font-family:inherit;">
       ${qf_figureData ? `<button class="btn-ghost" id="qf_figRemove" style="font-size:0.75rem;margin-top:6px;">Remove figure</button>` : ''}`;
     $('#qf_figInput').onchange = e => {
       const file = e.target.files[0];
       if(!file) return;
       const reader = new FileReader();
-      reader.onload = async ev => {
-        const compressed = await compressImageDataUrl(ev.target.result, 1100, 0.75);
-        const oldId = qf_figureData;
-        qf_figureData = newImgId();
-        saveImage(qf_figureData, compressed);
-        if(oldId) deleteImage(oldId);
-        renderFigPreview();
-      };
+      reader.onload = ev => { qf_figureData = ev.target.result; renderFigPreview(); };
       reader.readAsDataURL(file);
     };
-    if(qf_figureData){ $('#qf_figRemove').onclick = () => { deleteImage(qf_figureData); qf_figureData = null; renderFigPreview(); }; }
+    if(qf_figureData){ $('#qf_figRemove').onclick = () => { qf_figureData = null; renderFigPreview(); }; }
   }
   renderFigPreview();
   $('#overlay').classList.add('show');
@@ -2215,8 +2062,6 @@ function upsertLogEntry(dateISO, photo, caption){
   store.set('logEntries', list);
 }
 function deleteLogEntry(dateISO){
-  const e = getLogEntry(dateISO);
-  if(e && e.photo) deleteImage(e.photo);
   store.set('logEntries', getLogEntries().filter(e => e.date!==dateISO));
 }
 function shortLogDate(iso){ return new Date(iso+'T00:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}); }
@@ -2233,7 +2078,7 @@ function renderLogFeed(){
     </div>
     ${entries.length ? `<div class="log-grid">${entries.map(e => `
       <div class="log-tile" onclick="viewLogEntry('${e.date}')">
-        <img src="${imgSrc(e.photo)}" alt="">
+        <img src="${e.photo}" alt="">
         <div class="log-tile-date">${shortLogDate(e.date)}</div>
       </div>`).join('')}</div>` :
       `<div class="placeholder-view"><div class="emoji">📸</div><h2>No entries yet</h2><p>Add a photo and a short caption for today to start your log.</p></div>`}
@@ -2256,7 +2101,7 @@ function renderLogCalendar(){
     const isToday = iso===todayISO;
     const e = entryMap[iso];
     grid += `<div class="cal-day log-cal-day ${isToday?'today':''} ${e?'has-entry':''}" onclick="onLogDayClick('${iso}')">
-      ${e ? `<img src="${imgSrc(e.photo)}" alt="">` : day}
+      ${e ? `<img src="${e.photo}" alt="">` : day}
     </div>`;
   }
   $('#log-calendar').innerHTML = `
@@ -2300,12 +2145,7 @@ function openLogEntryModal(dateISO){
       const handleFile = file => {
         if(!file) return;
         const reader = new FileReader();
-        reader.onload = async ev => {
-          const compressed = await compressImageDataUrl(ev.target.result, 900, 0.75);
-          photoData = newImgId();
-          saveImage(photoData, compressed);
-          renderModal();
-        };
+        reader.onload = ev => { photoData = ev.target.result; renderModal(); };
         reader.readAsDataURL(file);
       };
       $('#log_cameraInput').onchange = e => handleFile(e.target.files[0]);
@@ -2313,7 +2153,7 @@ function openLogEntryModal(dateISO){
     } else {
       /* Step 2: photo set — preview, caption, save */
       box.innerHTML = `<h3>${niceLogDate(dateISO)}</h3>
-        <img src="${imgSrc(photoData)}" style="max-width:100%;border-radius:10px;margin-bottom:8px;display:block;border:1px solid var(--line);">
+        <img src="${photoData}" style="max-width:100%;border-radius:10px;margin-bottom:8px;display:block;border:1px solid var(--line);">
         <button class="btn-ghost" id="log_retake" style="font-size:0.75rem;margin-bottom:12px;">Replace photo</button>
         <label>Caption</label>
         <input class="inline-input" id="log_caption" value="${existing?escapeAttr(existing.caption||''):''}" placeholder="What happened today?">
@@ -2327,7 +2167,6 @@ function openLogEntryModal(dateISO){
       if(existing){ $('#mDelete').onclick = () => { deleteLogEntry(dateISO); $('#overlay').classList.remove('show'); refreshLogViews(); }; }
       $('#mSave').onclick = () => {
         const caption = $('#log_caption').value;
-        if(existing && existing.photo && existing.photo !== photoData) deleteImage(existing.photo);
         upsertLogEntry(dateISO, photoData, caption);
         $('#overlay').classList.remove('show');
         refreshLogViews();
@@ -2344,7 +2183,7 @@ function viewLogEntry(dateISO){
   if(!e) return;
   const box = $('#modalBox');
   box.innerHTML = `
-    <img src="${imgSrc(e.photo)}" style="max-width:100%;border-radius:12px;margin-bottom:10px;display:block;">
+    <img src="${e.photo}" style="max-width:100%;border-radius:12px;margin-bottom:10px;display:block;">
     <div style="font-size:0.78rem;color:var(--ink-dim);font-weight:700;margin-bottom:4px;">${niceLogDate(e.date)}</div>
     <div style="font-size:0.9rem;margin-bottom:14px;">${escapeHtml(e.caption||'')}</div>
     <div class="modal-actions">
@@ -2368,15 +2207,6 @@ $$('.log-nav').forEach(btn => {
 
 renderLogFeed();
 renderLogCalendar();
-
-/* Images live in IndexedDB and load asynchronously; once the cache is
-   populated, re-render the views that display photos so they appear. */
-loadImageCache().then(() => {
-  renderProfilePhoto();
-  renderReviewSection('quizBank');
-  renderReviewSection('highYield');
-  refreshLogViews();
-});
 </script>
 
 <script>
@@ -2386,6 +2216,203 @@ if('serviceWorker' in navigator){
     navigator.serviceWorker.register('./sw.js').catch(err => console.warn('Service worker registration failed:', err));
   });
 }
+</script>
+<script>
+(function(){
+const day = n => { const d = new Date(); d.setDate(d.getDate()+n); return isoOf(d); };
+function card(view, title, body){
+  const c = document.createElement('div');
+  c.className = 'card'; c.style.marginTop = '20px';
+  c.innerHTML = `<div class="card-head"><h2>${title}</h2></div>${body}`;
+  $(view).appendChild(c); return c;
+}
+const field = 'font:inherit;padding:8px;border:1px solid var(--line);border-radius:10px;min-width:0';
+function list(view, title, key, hint, gaps, empty){
+  const c = card(view, title, `<div style="display:flex;gap:8px;flex-wrap:wrap"><input placeholder="${hint}" aria-label="${hint}" style="${field};flex:1"><button class="add-btn">+ Add</button></div><div></div>`);
+  const input = c.querySelector('input'), out = c.lastElementChild; out.id = key;
+  let items = store.get(key, []);
+  const draw = () => {
+    // reviews show only what is due; backlogs show everything still listed
+    const shown = items.filter(x => !gaps || x.date <= day(0)).sort((a,b) => a.date.localeCompare(b.date));
+    out.innerHTML = shown.map(x => `<div style="display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)" data-row data-id="${x.id}"><span style="flex:1">${escapeHtml(x.text)}</span>${gaps?'':'<button class="btn-ghost" data-focus aria-label="Focus on this">▶</button>'}<button class="btn-ghost" data-id="${x.id}">Done</button></div>`).join('') || `<p style="color:var(--ink-dim)">${empty}</p>`;
+  };
+  c.querySelector('.add-btn').onclick = () => {
+    const text = input.value.trim(); if(!text) return;
+    (gaps || [0]).forEach((n,i) => items.push({id:Date.now()+'-'+i, text, date:day(n)}));
+    store.set(key, items); input.value = ''; draw();
+  };
+  out.onclick = e => { const id = e.target.dataset.id; if(!id) return; items = items.filter(x => x.id !== id); store.set(key, items); draw(); };
+  draw();
+}
+list('#view-home', 'Due for review', 'spacedReviews', 'Topic you studied today', [1,3,7,14], 'Nothing due today. Added topics return after 1, 3, 7 and 14 days.');
+list('#view-schedule', 'Backlogs', 'backlogs', 'Something to catch up on', null, 'You’re all caught up.');
+
+const me = card('#view-home', 'Make it mine', `<p><label>Cover photo <input type="file" accept="image/*" id="coverIn"></label></p><p><label>Accent color <input type="color" id="accentIn"></label></p><p><button class="btn-ghost" id="backupBtn">Export backup</button> <label>Restore <input type="file" accept=".json" id="restoreIn"></label></p>`);
+const cover = document.createElement('img');
+cover.alt = 'Cover photo';
+cover.style.cssText = 'width:100%;height:160px;object-fit:cover;border-radius:var(--radius);margin-bottom:16px';
+function look(){
+  const src = store.get('coverPhoto', null), color = store.get('accent', null);
+  if(src){ cover.src = src; $('#view-home').prepend(cover); }
+  if(color) document.documentElement.style.setProperty('--purple', color);
+  $('#accentIn').value = color || '#5b57e0';
+}
+$('#accentIn').onchange = e => { store.set('accent', e.target.value); look(); };
+$('#coverIn').onchange = async e => {
+  try{
+    const bmp = await createImageBitmap(e.target.files[0]);
+    const k = Math.min(1, 1200/bmp.width), cv = document.createElement('canvas');
+    cv.width = bmp.width*k; cv.height = bmp.height*k;
+    cv.getContext('2d').drawImage(bmp,0,0,cv.width,cv.height);
+    store.set('coverPhoto', cv.toDataURL('image/jpeg',0.7)); look();
+  }catch(err){ alert('Could not save that photo. It may be unsupported, or storage is full.'); }
+};
+$('#backupBtn').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({...localStorage})], {type:'application/json'}));
+  a.download = 'ce-backup-' + day(0) + '.json'; a.click();
+};
+$('#restoreIn').onchange = async e => {
+  try{
+    const data = JSON.parse(await e.target.files[0].text());
+    if(!confirm('Replace data on this device with this backup?')) return;
+    Object.entries(data).forEach(([k,v]) => localStorage.setItem(k,v));
+    location.reload();
+  }catch(err){ alert('That file could not be restored.'); }
+};
+look();
+})();
+</script>
+<script>
+(function(){
+const P='#ec4899', iso=d=>d.toLocaleDateString('en-CA'), at=s=>new Date(s+'T00:00');
+let subs=store.get('focusSubjects',['HGE','MSTE','PSAD']), logs=store.get('focusLogs',[]), run=store.get('focusRun',null), goal=store.get('focusGoal',6);
+let mode='Day', sel=iso(new Date()), month=at(sel), done=null;
+const save=()=>{store.set('focusSubjects',subs);store.set('focusLogs',logs);store.set('focusRun',run);store.set('focusGoal',goal);};
+const hm=s=>{const m=Math.round(s/60);return m<60?m+'m':Math.floor(m/60)+'h'+(m%60?' '+m%60+'m':'');};
+const clock=s=>[s/3600,s/60%60,s%60].map(n=>String(Math.floor(n)).padStart(2,'0')).join(':');
+const sum=a=>a.reduce((t,x)=>t+x.sec,0), on=d=>logs.filter(x=>x.date===d);
+const bar=(v,max)=>`<div style="flex:1;height:12px;border-radius:6px;background:#fce7f3"><div style="height:100%;border-radius:6px;background:${P};width:${Math.min(100,max?v/max*100:0)}%"></div></div>`;
+const btn=(a,t,v='')=>`<button class="btn-ghost" data-a="${a}" data-v="${escapeHtml(String(v)).replace(/"/g,'&quot;')}">${t}</button>`;
+const row=h=>`<div style="display:flex;gap:10px;align-items:center;margin:8px 0">${h}</div>`;
+const view=document.createElement('div');view.id='view-focus';view.className='view';view.style.display='none';
+$('#view-log').after(view);
+const tab=document.createElement('button');tab.className='nav-btn';tab.dataset.view='focus';tab.textContent='Focus';$('#navBar').appendChild(tab);
+tab.onclick=()=>{$$('#navBar .nav-btn').forEach(b=>b.classList.toggle('active',b===tab));$$('.view').forEach(v=>v.style.display='none');view.style.display='block';draw();};
+const over=document.createElement('div');
+over.style.cssText='position:fixed;inset:0;z-index:999;overflow:auto;background:var(--bg);display:none;flex-direction:column;gap:18px;align-items:center;justify-content:safe center;padding:24px;text-align:center';
+document.body.appendChild(over);
+let pmode=store.get('focusMode','Pomodoro'), cfg=store.get('focusCfg',{f:25,s:5,l:15}), lock=null;
+if(run&&!run.stage)run={...run,stage:'focus',mode:'Stopwatch',paused:0,total:0,round:1};
+const secs=()=>Math.max(0,((run.pauseAt||Date.now())-run.start-run.paused)/1000);
+const face=()=>clock(run.len?Math.ceil(Math.max(0,run.len-secs())):secs()).replace(/^00:/,'');
+const ring=()=>`conic-gradient(${P} ${run.len?Math.max(0,1-secs()/run.len)*360:360}deg,#fce7f3 0)`;
+async function awake(){try{if(run&&run.stage==='focus'&&!run.pauseAt){if(!lock||lock.released)lock=await navigator.wakeLock.request('screen');}else if(lock){lock.release();lock=null;}}catch(e){}}
+function overlay(){
+  awake();
+  if(!run){over.style.display='none';return;}
+  over.style.display='flex';
+  const r=run, today=sum(on(iso(new Date()))), name=escapeHtml(r.sub+(r.task?' · '+r.task:''));
+  const progress=`<div style="width:min(360px,100%)">${row('Today '+bar(today,goal*3600)+hm(today)+' / '+goal+'h')}</div>`;
+  const long=r.round%4===0, rest=long?cfg.l:cfg.s;
+  over.innerHTML={
+    ready:()=>`${btn('close','‹ Back')}<label>Subject <select id="fSub">${[...new Set([...subs,r.sub])].map(s=>`<option ${s===r.sub?'selected':''}>${escapeHtml(s)}</option>`).join('')}</select></label>
+      <div>${['Stopwatch','Pomodoro'].map(x=>`<button class="btn-ghost" data-a="pmode" data-v="${x}" style="${x===pmode?'background:'+P+';color:#fff':''}">${x}</button>`).join(' ')}</div>
+      ${r.task?`<p>Task: ${escapeHtml(r.task)}</p>`:''}${pmode==='Pomodoro'?`<p>Focus ${cfg.f} · Break ${cfg.s} · Long ${cfg.l} ${btn('cfg','Edit')}</p>`:''}${btn('go','Start')}`,
+    focus:()=>`<h2>${name}</h2><div id="fRing" style="width:230px;height:230px;border-radius:50%;display:grid;place-items:center;background:${ring()}"><div id="fTime" style="width:200px;height:200px;border-radius:50%;background:var(--bg);display:grid;place-items:center;font-size:2.4rem;font-weight:800">${face()}</div></div>
+      ${r.len?`<p>Round ${(r.round-1)%4+1} of 4</p>`:''}<div>${btn('pause',r.pauseAt?'Resume':'Pause')} ${btn('stop','Stop')}</div>`,
+    ended:()=>`<h2>Nice work! +${hm(r.last)} ${escapeHtml(r.sub)}</h2>${r.away?'<p>Your focus block ended while you were away.</p>':''}${progress}${btn('break',`Start ${rest} min ${long?'long ':''}break`)}<div>${btn('next','Skip break')} ${btn('finish','Finish')}</div>`,
+    rest:()=>`<h2>Break</h2><div id="fTime" style="font-size:3rem;font-weight:800;color:${P}">${face()}</div><p>Stretch or get some water.</p>${btn('endbreak','End break')}`,
+    over:()=>`<h2>Ready for round ${r.round+1}?</h2><div>${btn('next','Start round '+(r.round+1))} ${btn('finish','Finish')}</div>`,
+    summary:()=>`<h2>Nice work! +${hm(r.total)} ${escapeHtml(r.sub)}</h2>${progress}${today>=goal*3600?'<b>Goal reached 🎉</b>':''}${r.ref?`<p>Mark “${escapeHtml(r.task)}” done?</p><div>${btn('mark','Yes')} ${btn('unmark','Not yet')}</div>`:''}<div>${btn('close','Done')} ${btn('stats','See stats')}</div>`
+  }[r.stage]();
+}
+function stats(){
+  const d=at(sel), first=new Date(d);
+  if(mode==='Week')first.setDate(d.getDate()-(d.getDay()+6)%7);
+  if(mode==='Month')first.setDate(1);
+  const n=mode==='Day'?1:mode==='Week'?7:new Date(d.getFullYear(),d.getMonth()+1,0).getDate();
+  const days=Array.from({length:n},(_,i)=>{const x=new Date(first);x.setDate(x.getDate()+i);return iso(x);});
+  const list=logs.filter(x=>days.includes(x.date)), total=sum(list);
+  const by={};list.forEach(x=>by[x.sub]=(by[x.sub]||0)+x.sec);
+  const names=Object.keys(by).sort((a,b)=>by[b]-by[a]);
+  let h=`<h3>${d.toLocaleDateString('en-US',{month:'short',day:'numeric'})}${mode==='Day'?'':' · '+mode}</h3>`+row(`<b style="flex:1">Total ${hm(total)}</b>`+(mode==='Day'?btn('goal','Goal '+goal+'h'):'Daily average '+hm(total/n)));
+  if(mode!=='Day'){const max=Math.max(1,...days.map(x=>sum(on(x))));
+    h+=`<div style="display:flex;align-items:flex-end;gap:2px;height:130px">${days.map(x=>`<button data-a="pick" data-v="${x}" title="${x}: ${hm(sum(on(x)))}" aria-label="${x}: ${hm(sum(on(x)))}" style="flex:1;border:0;padding:0;min-width:0;background:${P};height:${Math.max(2,sum(on(x))/max*100)}%"></button>`).join('')}</div>`;}
+  h+=names.map(s=>row(`<span style="width:70px;overflow:hidden">${escapeHtml(s)}</span>${bar(by[s],by[names[0]])}${hm(by[s])}`)).join('')||'<p>Start a timer to see your first bar.</p>';
+  if(mode==='Day')h+=list.map(x=>row(`<small style="flex:1">${escapeHtml(x.sub)} ${hm(x.sec)}</small>${btn('edit','✎',x.id)}${btn('del','✕',x.id)}`)).join('');
+  return h;
+}
+function draw(){
+  const t=iso(new Date()), total=sum(on(t)), y=month.getFullYear(), m=month.getMonth();
+  const sd=at(sel), week=x=>{const a=new Date(x);a.setDate(a.getDate()-(a.getDay()+6)%7);return iso(a);};
+  let cells='<span></span>'.repeat((new Date(y,m,1).getDay()+6)%7);
+  for(let i=1;i<=new Date(y,m+1,0).getDate();i++){
+    const x=new Date(y,m,i), k=iso(x), s=sum(on(k));
+    const picked=mode==='Day'?k===sel:mode==='Week'?week(x)===week(sd):m===sd.getMonth()&&y===sd.getFullYear();
+    cells+=`<button data-a="pick" data-v="${k}" style="padding:8px 0;border-radius:8px;border:2px solid ${picked?P:'transparent'};background:rgba(236,72,153,${s?Math.min(.75,.15+s/(goal*3600)*.6):0});color:var(--ink)">${i}</button>`;
+  }
+  view.innerHTML=`<div class="card"><h2 style="font-size:2rem;margin:0">TODAY</h2><div style="font-size:2.6rem;font-weight:800;color:${P}">${clock(total)}</div>${row(bar(total,goal*3600)+hm(total)+' / '+goal+'h')}
+  ${subs.map(s=>row(`${btn('start','▶',s)}<b style="flex:1">${escapeHtml(s)}</b>${hm(sum(on(t).filter(x=>x.sub===s)))}${btn('manual','+ time',s)}${btn('rename','✎',s)}${btn('remove','✕',s)}`)).join('')}${btn('add','+ Add subject')}</div>
+  <div class="card" style="margin-top:20px">${['Day','Week','Month'].map(x=>`<button class="btn-ghost" data-a="mode" data-v="${x}" style="${x===mode?'background:'+P+';color:#fff':''}">${x}</button>`).join(' ')}
+  <div style="display:flex;flex-wrap:wrap;gap:24px;margin-top:14px"><div style="flex:1 1 260px">${row(btn('prev','‹')+`<b style="flex:1;text-align:center">${month.toLocaleDateString('en-US',{month:'long',year:'numeric'})}</b>`+btn('fwd','›'))}<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:3px;text-align:center">${['M','T','W','T','F','S','S'].map(x=>`<small>${x}</small>`).join('')}${cells}</div></div><div style="flex:1 1 260px;min-width:0">${stats()}</div></div></div>`;
+}
+function log(sub,sec,date){
+  logs.push({id:Date.now(),sub,sec,date});
+  if(date===iso(new Date())&&sum(on(date))>=1500){streakDates.add(date);store.set('streakDates',[...streakDates]);renderStreak();}
+}
+const ask=(q,v)=>(prompt(q,v)||'').trim();
+const focusBlock=()=>Object.assign(run,{stage:'focus',start:Date.now(),paused:0,pauseAt:0,len:run.mode==='Pomodoro'?cfg.f*60:0});
+function record(s){s=Math.round(s);if(s>0){log(run.sub,s,iso(new Date(run.start)));run.total+=s;run.last=s;}}
+function tick(){
+  if(!run||run.pauseAt||!['focus','rest'].includes(run.stage))return;
+  if(run.len&&secs()>=run.len){
+    if(run.stage==='focus'){run.away=secs()>run.len+5;record(run.len);run.stage='ended';}else run.stage='over';
+    if(navigator.vibrate)navigator.vibrate(300);
+    save();draw();overlay();return;
+  }
+  const t=$('#fTime'),g=$('#fRing');if(t)t.textContent=face();if(g)g.style.background=ring();
+}
+function open(sub,task,ref){if(!run)run={stage:'ready',sub:sub||subs[0]||'Study',task,ref,round:1,total:0};}
+function act(e){
+  const b=e.target.closest('[data-a]');if(!b)return;
+  const a=b.dataset.a, v=b.dataset.v, item=logs.find(x=>x.id==v);
+  if(a==='start')open(v);
+  if(a==='pmode'){pmode=v;store.set('focusMode',v);run.sub=$('#fSub').value;}
+  if(a==='cfg'){const n=ask('Focus, break, long break (minutes)',`${cfg.f},${cfg.s},${cfg.l}`).split(',').map(Number);if(n.length===3&&n.every(x=>x>0&&x<=240)){cfg={f:n[0],s:n[1],l:n[2]};store.set('focusCfg',cfg);}run.sub=$('#fSub').value;}
+  if(a==='go'){run.sub=$('#fSub').value;run.mode=pmode;focusBlock();}
+  if(a==='pause'){if(run.pauseAt){run.paused+=Date.now()-run.pauseAt;run.pauseAt=0;}else run.pauseAt=Date.now();}
+  if(a==='stop'){record(run.len?Math.min(run.len,secs()):secs());run.stage='summary';}
+  if(a==='break')Object.assign(run,{stage:'rest',start:Date.now(),paused:0,pauseAt:0,len:(run.round%4===0?cfg.l:cfg.s)*60});
+  if(a==='endbreak')run.stage='over';
+  if(a==='next'){run.round++;focusBlock();}
+  if(a==='finish')run.stage='summary';
+  if(a==='mark'){const el=document.querySelector(`#${run.ref.list} [data-id="${run.ref.id}"]`);if(el){if(run.ref.list==='backlogs')el.click();else{const c=el.querySelector('.chk');if(!c.checked)c.click();}}run.ref=null;}
+  if(a==='unmark')run.ref=null;
+  if(a==='close')run=null;
+  if(a==='stats'){run=null;mode='Day';sel=iso(new Date());month=at(sel);tab.click();}
+  if(a==='mode')mode=v;
+  if(a==='pick'){sel=v;month=at(v);if(b.title)mode='Day';}
+  if(a==='prev'||a==='fwd'){month=new Date(month.getFullYear(),month.getMonth()+(a==='fwd'?1:-1),1);sel=iso(month);}
+  if(a==='add'){const s=ask('Subject name');if(s&&!subs.includes(s))subs.push(s);}
+  if(a==='rename'){const s=ask('Rename subject',v);if(s&&!subs.includes(s)){subs=subs.map(x=>x===v?s:x);logs.forEach(x=>{if(x.sub===v)x.sub=s;});}}
+  if(a==='remove'&&confirm('Remove '+v+'? Past study time is kept.'))subs=subs.filter(x=>x!==v);
+  if(a==='manual'){const n=+ask('Minutes studied today');if(n>0&&n<=1440)log(v,n*60,iso(new Date()));}
+  if(a==='edit'){const n=+ask('Minutes',Math.round(item.sec/60));if(n>0&&n<=1440)item.sec=n*60;}
+  if(a==='del'&&confirm('Delete this study time?'))logs=logs.filter(x=>x!==item);
+  if(a==='goal'){const n=+ask('Daily goal in hours',goal);if(n>0&&n<=24)goal=n;}
+  save();draw();overlay();
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-focus]');if(!b)return;
+  const el=b.closest('[data-row]')||b.closest('.task-row'), list=el.closest('#taskList,#schedTaskList,#backlogs').id;
+  const task=el.querySelector('.task-title,span').textContent;
+  open(subs.find(s=>task.includes(s)),task,{list,id:el.dataset.id});save();overlay();
+});
+view.onclick=act;over.onclick=act;
+setInterval(tick,500);document.addEventListener('visibilitychange',()=>{tick();awake();});
+overlay();tick();
+})();
 </script>
 </body>
 </html>
